@@ -4,10 +4,66 @@ Aplikasi Android untuk memasang file **.xapk** (ZIP berisi APK + file OBB game)
 di HP. Tanpa iklan, tanpa internet, tanpa analytics.
 
 - Paket: `id.vimehub.xapkinstaller`
-- v1.5 (versionCode 6), minSdk 26 (Android 8.0), targetSdk 34
+- v1.6 (versionCode 7), minSdk 26 (Android 8.0), targetSdk 34
+- Repo publik: https://github.com/vimehub/xapk-installer
 - Bahasa Indonesia
 - Build tanpa Gradle: `build.sh` (aapt2 → javac → d8 → zipalign → apksigner,
   debug keystore), pola yang sama dengan PDF Viewer.
+
+## Download
+
+- **v1.6 (terbaru):** `releases/XAPKInstaller-v1.6.apk` —
+  SHA-256 `3a8ecc07abddda6629d4907e70242694fd7ddfeb549353be8e781ee338111a19`
+- v1.5 (versi sebelumnya): `releases/XAPKInstaller-v1.5.apk`
+
+## Perubahan v1.6 — belajar dari VInstall (open-source, GPLv3)
+
+Referensi: https://github.com/vinstall/VInstall — dipelajari dari source
+(clone di `~/workspace/vinstall-ref/`, HANYA referensi; pola ditulis ulang
+sendiri, bukan salinan blok kode). Catatan studi lengkap:
+`VINSTALL_STUDY.md`. Latar: user bilang "di github tuh banyak" — benar,
+VInstall sudah jadi dan terbukti membaca XAPK yang sama (Racing Master
+v0.32.0) dalam <5 menit. Yang diadopsi dari VInstall:
+
+- **APK utama dipilih dari manifest, bukan yang terbesar.** v1.4/v1.5
+  memakai APK terbesar sebagai base — padahal entri terbesar (mis.
+  `patchassets.apk`) belum tentu APK utama dan belum tentu bisa dibaca
+  PackageManager. v1.6 memilih base seperti `SplitInstaller.validateBaseApk`:
+  manifest `split_apks` id `"base"` → entri `base.apk` → entri pertama
+  yang bisa dibaca `getPackageArchiveInfo` → terbesar (fallback terakhir).
+  Alasan pilihan ditampilkan di layar info. **Koreksi atribusi v1.5:**
+  kegagalan v1.4 (`getPackageArchiveInfo` null tanpa exception) lebih
+  mungkin disebabkan pemilihan base yang salah ini, BUKAN (hanya) jalur
+  cache privat — VInstall memanggil `getPackageArchiveInfo` pada file di
+  `cacheDir` internal dan jalan di HP user. Ekstraksi tetap di external
+  cache (juga bisa dibaca sistem); perbaikan v1.6 berlaku di kedua
+  hipotesis.
+- **Manifest dibaca lengkap:** `split_apks` (urutan + base), `expansions`
+  (tujuan salin OBB), `icon`, `name`; BOM di awal JSON dibuang dulu
+  (VInstall: `trimStart('\uFEFF')`) supaya manifest tidak hilang diam-diam.
+- **Urutan pasang: base dulu**, lalu urutan manifest, lalu sisanya
+  (VInstall mengurutkan split base dulu).
+- **Ikon aplikasi** ditampilkan di layar info — dari entri `icon` di
+  manifest, fallback `icon.png`/`icon.webp` di XAPK.
+- **Sesi PackageInstaller:** `setInstallReason(INSTALL_REASON_USER)`
+  (API 26+), `session.setStagingProgress()` selama menulis,
+  `session.abandon()` kalau ada error (tidak ada sesi yatim).
+- **Cek minSdk** sebelum pasang (VInstall `validateBaseApk`): APK yang
+  butuh Android lebih baru ditolak dengan pesan jelas.
+- **Buffer salin 256 KB** (VInstall `FileUtil.BUFFER_SIZE`), bukan 64 KB.
+- **OBB pakai `install_path` dari manifest** bila ada (VInstall);
+  fallback tetap `Android/obb/<paket>/`.
+- **Bersih-bersih:** file basi `apk-*.apk` dari run yang crash dihapus di
+  awal scan (VInstall menghapus direktori ekstrak di awal).
+- **Pesan error install diterjemahkan** dari kode `INSTALL_*` ke bahasa
+  Indonesia (VInstall `parseInstallError`).
+- Yang DIPERTAHANKAN dari v1.5 (lebih kuat dari VInstall): verifikasi
+  magic/ukuran/CRC tiap APK; PASANG tetap aktif + peringatan bila
+  `getPackageArchiveInfo` tetap null; ekstrak ke external cache.
+- Harness VM `/tmp/xapk-test-v16/Harness.java`: 20/20 lolos (BOM, pilih
+  base dari manifest, urutan pasang, minSdk, terjemahan error).
+  `getPackageArchiveInfo` + sesi install tetap hanya bisa dibuktikan
+  dari tes HP user.
 
 ## Perubahan v1.5 — APK diekstrak ke external cache + PASANG tidak lagi hard-block
 
@@ -92,7 +148,7 @@ di HP. Tanpa iklan, tanpa internet, tanpa analytics.
 
 ## Cara pakai di HP
 
-1. Install `XAPKInstaller-v1.5.apk` di HP.
+1. Install `XAPKInstaller-v1.6.apk` di HP (dari `releases/`, atau dari halaman Releases).
 2. Saat pertama dibuka, ketuk **Periksa Izin** dan aktifkan:
    - **Install aplikasi tak dikenal** — untuk XAPK Installer, supaya bisa
      memasang APK. (Wajib, kalau tidak, pemasangan tidak bisa jalan.)
@@ -129,9 +185,5 @@ di HP. Tanpa iklan, tanpa internet, tanpa analytics.
 ```bash
 cd ~/workspace/xapk-installer
 ./build.sh
-# output: ~/workspace/your_files/xapk-installer/XAPKInstaller-v1.5.apk
+# output: ~/workspace/your_files/xapk-installer/XAPKInstaller-v1.6.apk
 ```
-## Download
-
-- APK siap pakai: [releases/XAPKInstaller-v1.5.apk](releases/XAPKInstaller-v1.5.apk)
-- SHA-256: `be5032eb6a1af692204467bec53c09bb6b058fccc4b253ad28cd79622a6c8b5e`
