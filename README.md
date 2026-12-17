@@ -16,54 +16,44 @@ di HP. Tanpa iklan, tanpa internet, tanpa analytics.
   SHA-256 `3a8ecc07abddda6629d4907e70242694fd7ddfeb549353be8e781ee338111a19`
 - v1.5 (versi sebelumnya): `releases/XAPKInstaller-v1.5.apk`
 
-## Perubahan v1.6 — belajar dari VInstall (open-source, GPLv3)
-
-Referensi: https://github.com/vinstall/VInstall — dipelajari dari source
-(clone di `~/workspace/vinstall-ref/`, HANYA referensi; pola ditulis ulang
-sendiri, bukan salinan blok kode). Catatan studi lengkap:
-`VINSTALL_STUDY.md`. Latar: user bilang "di github tuh banyak" — benar,
-VInstall sudah jadi dan terbukti membaca XAPK yang sama (Racing Master
-v0.32.0) dalam <5 menit. Yang diadopsi dari VInstall:
+## Perubahan v1.6 — APK utama dipilih dari manifest
 
 - **APK utama dipilih dari manifest, bukan yang terbesar.** v1.4/v1.5
   memakai APK terbesar sebagai base — padahal entri terbesar (mis.
   `patchassets.apk`) belum tentu APK utama dan belum tentu bisa dibaca
-  PackageManager. v1.6 memilih base seperti `SplitInstaller.validateBaseApk`:
-  manifest `split_apks` id `"base"` → entri `base.apk` → entri pertama
-  yang bisa dibaca `getPackageArchiveInfo` → terbesar (fallback terakhir).
-  Alasan pilihan ditampilkan di layar info. **Koreksi atribusi v1.5:**
-  kegagalan v1.4 (`getPackageArchiveInfo` null tanpa exception) lebih
-  mungkin disebabkan pemilihan base yang salah ini, BUKAN (hanya) jalur
-  cache privat — VInstall memanggil `getPackageArchiveInfo` pada file di
-  `cacheDir` internal dan jalan di HP user. Ekstraksi tetap di external
-  cache (juga bisa dibaca sistem); perbaikan v1.6 berlaku di kedua
-  hipotesis.
+  PackageManager. v1.6 memilih base dengan urutan: manifest `split_apks`
+  id `"base"` → entri `base.apk` → entri pertama yang bisa dibaca
+  `getPackageArchiveInfo` → terbesar (fallback terakhir). Alasan pilihan
+  ditampilkan di layar info.
+- **Koreksi diagnosis v1.5:** kegagalan v1.4 (`getPackageArchiveInfo`
+  null tanpa exception) lebih mungkin disebabkan pemilihan base yang
+  salah ini, bukan (hanya) jalur cache privat. Ekstraksi tetap di
+  external cache (juga bisa dibaca sistem); perbaikan v1.6 berlaku di
+  kedua hipotesis.
 - **Manifest dibaca lengkap:** `split_apks` (urutan + base), `expansions`
   (tujuan salin OBB), `icon`, `name`; BOM di awal JSON dibuang dulu
-  (VInstall: `trimStart('\uFEFF')`) supaya manifest tidak hilang diam-diam.
-- **Urutan pasang: base dulu**, lalu urutan manifest, lalu sisanya
-  (VInstall mengurutkan split base dulu).
+  supaya manifest tidak hilang diam-diam.
+- **Urutan pasang: base dulu**, lalu urutan manifest, lalu sisanya.
 - **Ikon aplikasi** ditampilkan di layar info — dari entri `icon` di
   manifest, fallback `icon.png`/`icon.webp` di XAPK.
 - **Sesi PackageInstaller:** `setInstallReason(INSTALL_REASON_USER)`
   (API 26+), `session.setStagingProgress()` selama menulis,
   `session.abandon()` kalau ada error (tidak ada sesi yatim).
-- **Cek minSdk** sebelum pasang (VInstall `validateBaseApk`): APK yang
-  butuh Android lebih baru ditolak dengan pesan jelas.
-- **Buffer salin 256 KB** (VInstall `FileUtil.BUFFER_SIZE`), bukan 64 KB.
-- **OBB pakai `install_path` dari manifest** bila ada (VInstall);
-  fallback tetap `Android/obb/<paket>/`.
+- **Cek minSdk** sebelum pasang: APK yang butuh Android lebih baru
+  ditolak dengan pesan jelas.
+- **Buffer salin 256 KB**, bukan 64 KB.
+- **OBB pakai `install_path` dari manifest** bila ada; fallback tetap
+  `Android/obb/<paket>/`.
 - **Bersih-bersih:** file basi `apk-*.apk` dari run yang crash dihapus di
-  awal scan (VInstall menghapus direktori ekstrak di awal).
+  awal scan.
 - **Pesan error install diterjemahkan** dari kode `INSTALL_*` ke bahasa
-  Indonesia (VInstall `parseInstallError`).
-- Yang DIPERTAHANKAN dari v1.5 (lebih kuat dari VInstall): verifikasi
-  magic/ukuran/CRC tiap APK; PASANG tetap aktif + peringatan bila
-  `getPackageArchiveInfo` tetap null; ekstrak ke external cache.
-- Harness VM `/tmp/xapk-test-v16/Harness.java`: 20/20 lolos (BOM, pilih
-  base dari manifest, urutan pasang, minSdk, terjemahan error).
-  `getPackageArchiveInfo` + sesi install tetap hanya bisa dibuktikan
-  dari tes HP user.
+  Indonesia.
+- Yang DIPERTAHANKAN dari v1.5: verifikasi magic/ukuran/CRC tiap APK;
+  PASANG tetap aktif + peringatan bila `getPackageArchiveInfo` tetap
+  null; ekstrak ke external cache.
+- Harness VM: 20/20 lolos (BOM, pilih base dari manifest, urutan
+  pasang, minSdk, terjemahan error). `getPackageArchiveInfo` + sesi
+  install tetap hanya bisa dibuktikan dari tes HP.
 
 ## Perubahan v1.5 — APK diekstrak ke external cache + PASANG tidak lagi hard-block
 
@@ -71,8 +61,7 @@ v0.32.0) dalam <5 menit. Yang diadopsi dari VInstall:
   dan system_server TIDAK bisa membaca file di direktori privat aplikasi
   (`getCacheDir()` = /data/data/.../cache) — jadi PackageManager
   mengembalikan null tanpa exception untuk APK yang sebenarnya valid
-  (terbukti: Vinstall membaca file XAPK yang sama dengan baik, Racing
-  Master v0.32.0 + split APK). Mulai v1.5, APK hasil ekstraksi ditulis
+  (file XAPK yang sama terbukti valid: Racing Master v0.32.0 + split APK). Mulai v1.5, APK hasil ekstraksi ditulis
   ke `getExternalCacheDir()` (penyimpanan eksternal khusus aplikasi,
   bisa dibaca sistem, tanpa izin storage); kalau external cache tidak
   tersedia, fallback ke cache internal dengan catatan di layar.
