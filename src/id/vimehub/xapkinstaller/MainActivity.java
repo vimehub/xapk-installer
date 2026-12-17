@@ -15,6 +15,8 @@ import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -24,10 +26,12 @@ import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.View;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
@@ -72,6 +76,10 @@ public class MainActivity extends Activity {
     private static final Pattern OBB_NAME =
             Pattern.compile("(main|patch)\\.(\\d+)\\.([\\w.]+)\\.obb",
                     Pattern.CASE_INSENSITIVE);
+    // Buffer salin (pola VInstall, FileUtil.BUFFER_SIZE): 256 KB, bukan
+    // 64 KB — file 3 GB jauh lebih cepat disalin dengan syscall lebih
+    // sedikit.
+    private static final int BUFFER_SIZE = 256 * 1024;
 
     private TextView permStatus;
     private TextView infoText;
@@ -80,6 +88,7 @@ public class MainActivity extends Activity {
     private Button btnInstall;
     private View emptyState;
     private View scrollInfo;
+    private ImageView iconView;
 
     private final ExecutorService bg = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -107,10 +116,29 @@ public class MainActivity extends Activity {
     // jalan di system_server dan tidak bisa membaca APK dari cache
     // internal privat — hasilnya dibedakan (null vs exception) supaya
     // screenshot menjawab masalah jalur atau memang file-nya.
+    // CATATAN v1.6: hipotesis jalur ini belum terbukti — VInstall
+    // memanggil getPackageArchiveInfo pada file di cacheDir internal
+    // dan jalan di HP user (lihat VINSTALL_STUDY.md). Penyebab v1.4
+    // yang lebih mungkin: APK utama dipilih dari yang TERBESAR,
+    // padahal entri terbesar (mis. patchassets.apk) belum tentu APK
+    // utama yang bisa dibaca PackageManager. v1.6 memperbaiki
+    // pemilihan APK utama (manifest id "base" dulu) dan tetap memakai
+    // external cache — perbaikan ini berlaku di kedua hipotesis.
     private String pmResultText = "";
     private String pmPathText = "";
     private boolean pmUnreadable = false;
     private String apkExtractDirLabel = "";
+    // Manifest XAPK (pola VInstall, parser/XapkManifest.kt):
+    // split_apks [{file, id}] — id "base" = APK utama; expansions
+    // [{file, install_path}]; icon = nama entri ikon. Kosong bila
+    // manifest tidak punya ketiganya.
+    private final List<SplitEntry> manifestSplits = new ArrayList<SplitEntry>();
+    private final List<ExpansionEntry> manifestExpansions = new ArrayList<ExpansionEntry>();
+    private String manifestIcon = "";
+    // APK utama yang dipilih + alasan pemilihannya (diagnostik).
+    private String baseEntryName = "";
+    private String baseSelectReason = "";
+    private Bitmap appIconBitmap;
 
     private static class EntryInfo {
         final String name;
@@ -118,6 +146,26 @@ public class MainActivity extends Activity {
         EntryInfo(String name, long size) {
             this.name = name;
             this.size = size;
+        }
+    }
+
+    /** Satu entri split_apks di manifest.json: {file, id}. */
+    private static class SplitEntry {
+        final String file;
+        final String id;
+        SplitEntry(String file, String id) {
+            this.file = file;
+            this.id = id;
+        }
+    }
+
+    /** Satu entri expansions di manifest.json: {file, install_path}. */
+    private static class ExpansionEntry {
+        final String file;
+        final String installPath;
+        ExpansionEntry(String file, String installPath) {
+            this.file = file;
+            this.installPath = installPath;
         }
     }
 
@@ -172,6 +220,7 @@ public class MainActivity extends Activity {
         btnInstall = findViewById(R.id.btn_install);
         emptyState = findViewById(R.id.empty_state);
         scrollInfo = findViewById(R.id.scroll_info);
+        iconView = findViewById(R.id.app_icon);
 
         View.OnClickListener pick = new View.OnClickListener() {
             @Override
@@ -253,6 +302,11 @@ public class MainActivity extends Activity {
         setStatus(getString(R.string.scanning));
         showProgress(true);
         btnInstall.setEnabled(false);
+        appIconBitmap = null;
+        if (iconView != null) {
+            iconView.setImageBitmap(null);
+            iconView.setVisibility(View.GONE);
+        }
         bg.execute(new Runnable() {
             @Override
             public void run() {
@@ -271,6 +325,12 @@ public class MainActivity extends Activity {
         currentUri = uri;
         apkEntries.clear();
         obbEntries.clear();
+        manifestSplits.clear();
+        manifestExpansions.clear();
+        manifestIcon = "";
+        baseEntryName = "";
+        baseSelectReason = "";
+        appIconBitmap = null;
         cleanupTempFiles();
         verifySummary = "";
         versionNote = "";
@@ -333,12 +393,65 @@ public class MainActivity extends Activity {
             zip.close();
         }
 
+        // Ikon dari manifest (pola VInstall, MetaDataReader.readFromXapk):
+        // entri icon yang disebut manifest, kalau tidak ada cari
+        // icon.png / icon.webp di mana saja di XAPK. Kalau tidak ketemu,
+        // biarkan kosong — label tetap dari PackageManager.
+        {
+            ZipFile zipIcon = new ZipFile(xapk);
+            try {
+                ZipEntry iconEntry = null;
+                if (!manifestIcon.isEmpty()) {
+                    iconEntry = zipIcon.getEntry(manifestIcon);
+                    if (iconEntry == null) {
+                        iconEntry = zipIcon.getEntry(baseName(manifestIcon));
+                    }
+                }
+                if (iconEntry == null) {
+                    Enumeration<? extends ZipEntry> en2 = zipIcon.entries();
+                    while (en2.hasMoreElements()) {
+                        ZipEntry e2 = en2.nextElement();
+                        String n2 = e2.getName().toLowerCase();
+                        if (!e2.isDirectory() && (n2.equals("icon.png")
+                                || n2.equals("icon.webp")
+                                || n2.endsWith("/icon.png")
+                                || n2.endsWith("/icon.webp"))) {
+                            iconEntry = e2;
+                            break;
+                        }
+                    }
+                }
+                if (iconEntry != null) {
+                    InputStream is = zipIcon.getInputStream(iconEntry);
+                    try {
+                        ByteArrayOutputStream bos =
+                                new ByteArrayOutputStream();
+                        copyStream(is, bos, null, 0);
+                        byte[] bytes = bos.toByteArray();
+                        appIconBitmap = BitmapFactory.decodeByteArray(
+                                bytes, 0, bytes.length);
+                    } finally {
+                        is.close();
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                zipIcon.close();
+            }
+        }
+
         if (apkEntries.isEmpty()) {
             throw new IOException(getString(R.string.err_not_xapk));
         }
 
         // manifest.json APKPure: paket + versi paling bisa dipercaya.
+        // Pola VInstall (parser/XapkManifest.kt): manifest bisa diawali
+        // BOM — buang dulu, kalau tidak JSONObject gagal dan seluruh
+        // manifest (paket/versi/split) hilang diam-diam. Selain paket
+        // + versi, baca juga split_apks (urutan + APK utama),
+        // expansions (tujuan salin OBB), icon, dan nama aplikasi.
         if (manifestJson != null) {
+            manifestJson = stripBom(manifestJson);
             try {
                 JSONObject j = new JSONObject(manifestJson);
                 packageName = j.optString("package_name", "");
@@ -352,6 +465,31 @@ public class MainActivity extends Activity {
                 } else if (j.has("versionCode")) {
                     versionCode = j.optLong("versionCode", -1);
                 }
+                if (appLabel.isEmpty()) appLabel = j.optString("name", "");
+                JSONArray splits = j.optJSONArray("split_apks");
+                if (splits != null) {
+                    for (int i = 0; i < splits.length(); i++) {
+                        JSONObject s = splits.optJSONObject(i);
+                        if (s == null) continue;
+                        String f = s.optString("file", "");
+                        String id = s.optString("id", "");
+                        if (!f.isEmpty()) manifestSplits.add(new SplitEntry(f, id));
+                    }
+                }
+                JSONArray exps = j.optJSONArray("expansions");
+                if (exps != null) {
+                    for (int i = 0; i < exps.length(); i++) {
+                        JSONObject s = exps.optJSONObject(i);
+                        if (s == null) continue;
+                        String f = s.optString("file", "");
+                        String p = s.optString("install_path", "");
+                        if (p.isEmpty()) p = s.optString("installPath", "");
+                        if (!f.isEmpty()) {
+                            manifestExpansions.add(new ExpansionEntry(f, p));
+                        }
+                    }
+                }
+                manifestIcon = j.optString("icon", "");
             } catch (Exception ignored) {
             }
         }
@@ -377,10 +515,15 @@ public class MainActivity extends Activity {
         if (verifiedApks.isEmpty()) {
             throw new IOException(getString(R.string.err_not_xapk));
         }
-        VerifiedApk baseApk = null;
-        for (VerifiedApk v : verifiedApks) {
-            if (baseApk == null || v.copied > baseApk.copied) baseApk = v;
-        }
+        // Pilih APK utama (base) — pola VInstall
+        // (SplitInstaller.validateBaseApk). JANGAN pakai yang terbesar:
+        // v1.4 gagal karena APK terbesar (mis. patchassets.apk) belum
+        // tentu APK utama dan belum tentu bisa dibaca PackageManager,
+        // padahal base APK-nya valid. Urutan: manifest id "base" ->
+        // bernama base.apk -> pertama yang bisa dibaca PackageManager
+        // -> terbesar (fallback terakhir).
+        VerifiedApk baseApk = selectBaseApk(verifiedApks);
+        baseEntryName = baseApk.entryName;
         EntryInfo base = null;
         for (EntryInfo a : apkEntries) {
             if (a.name.equals(baseApk.entryName)) { base = a; break; }
@@ -414,6 +557,14 @@ public class MainActivity extends Activity {
                 pi.applicationInfo.publicSourceDir = baseApk.file.getAbsolutePath();
                 CharSequence label = pi.applicationInfo.loadLabel(getPackageManager());
                 if (label != null) appLabel = label.toString();
+                // Cek minSdk (pola VInstall, validateBaseApk): APK yang
+                // butuh Android lebih baru dari HP ini tidak akan bisa
+                // dipasang — beri tahu langsung, jangan sampai ke sesi.
+                int minSdk = pi.applicationInfo.minSdkVersion;
+                if (minSdkBlocks(minSdk, Build.VERSION.SDK_INT)) {
+                    throw new IOException(getString(R.string.err_minsdk,
+                            minSdk, Build.VERSION.SDK_INT));
+                }
             }
         } else {
             // v1.5: JANGAN hard-block. APK lolos verifikasi ZIP tapi
@@ -450,6 +601,10 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 infoText.setText(info);
+                if (appIconBitmap != null && iconView != null) {
+                    iconView.setImageBitmap(appIconBitmap);
+                    iconView.setVisibility(View.VISIBLE);
+                }
                 emptyState.setVisibility(View.GONE);
                 scrollInfo.setVisibility(View.VISIBLE);
                 btnInstall.setEnabled(true);
@@ -483,7 +638,7 @@ public class MainActivity extends Activity {
         try {
             FileOutputStream fos = new FileOutputStream(tmp);
             try {
-                byte[] buf = new byte[65536];
+                byte[] buf = new byte[BUFFER_SIZE];
                 long done = 0;
                 int n;
                 while ((n = in.read(buf)) != -1) {
@@ -537,6 +692,20 @@ public class MainActivity extends Activity {
             if (v.file != null) v.file.delete();
         }
         verifiedApks.clear();
+        // Bersihkan juga file sisa dari run sebelumnya yang crash
+        // (pola VInstall: direktori ekstrak dihapus di awal) — supaya
+        // file basi tidak dikira hasil scan baru.
+        File dir = getApkExtractDir();
+        File[] stale = dir.listFiles();
+        if (stale != null) {
+            for (File f : stale) {
+                if (f.getName().startsWith("apk-")
+                        && f.getName().endsWith(".apk")) {
+                    f.delete();
+                }
+            }
+        }
+        new File(getCacheDir(), "xapk-temp.xapk").delete();
     }
 
     /**
@@ -670,6 +839,173 @@ public class MainActivity extends Activity {
         return out;
     }
 
+    // ---------- pola VInstall (lihat VINSTALL_STUDY.md) ----------
+
+    /** Buang BOM di awal teks (VInstall: trimStart('\uFEFF')). */
+    static String stripBom(String s) {
+        if (s == null) return "";
+        return s.startsWith("\uFEFF") ? s.substring(1) : s;
+    }
+
+    /** File entri split_apks dengan id "base", atau null. */
+    static String findManifestBaseFile(List<SplitEntry> splits) {
+        for (SplitEntry s : splits) {
+            if ("base".equalsIgnoreCase(s.id)) return s.file;
+        }
+        return null;
+    }
+
+    /** Urutan split dari manifest, base dulu (VInstall: sortedBy base=0). */
+    static List<String> manifestSplitOrder(List<SplitEntry> splits) {
+        List<String> order = new ArrayList<String>();
+        String base = findManifestBaseFile(splits);
+        if (base != null) order.add(baseName(base));
+        for (SplitEntry s : splits) {
+            String b = baseName(s.file);
+            if (!order.contains(b)) order.add(b);
+        }
+        return order;
+    }
+
+    /** Urutan pasang: APK utama dulu, lalu urutan manifest, lalu sisanya. */
+    static List<String> orderInstallNames(List<String> entryBasenames,
+            List<String> manifestOrder, String baseBasename) {
+        List<String> out = new ArrayList<String>();
+        if (baseBasename != null && entryBasenames.contains(baseBasename)) {
+            out.add(baseBasename);
+        }
+        for (String m : manifestOrder) {
+            if (entryBasenames.contains(m) && !out.contains(m)) out.add(m);
+        }
+        for (String n : entryBasenames) {
+            if (!out.contains(n)) out.add(n);
+        }
+        return out;
+    }
+
+    /** minSdk APK melebihi Android HP ini. */
+    static boolean minSdkBlocks(int minSdk, int deviceSdk) {
+        return minSdk > 0 && minSdk > deviceSdk;
+    }
+
+    /**
+     * Petakan kode error INSTALL_* dari sistem ke bahasa Indonesia
+     * (pola VInstall, SplitInstaller.parseInstallError — diterjemahkan
+     * dan dipangkas ke kode yang umum dari PackageInstaller).
+     */
+    static String friendlyInstallError(String msg) {
+        if (msg == null) return "";
+        if (msg.contains("INSTALL_FAILED_INSUFFICIENT_STORAGE")) {
+            return "Ruang penyimpanan HP tidak cukup.";
+        }
+        if (msg.contains("INSTALL_FAILED_VERSION_DOWNGRADE")) {
+            return "Versi ini lebih lama dari aplikasi yang sudah terpasang.";
+        }
+        if (msg.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE")) {
+            return "Tanda tangan APK berbeda dengan aplikasi yang sudah terpasang — copot dulu yang lama.";
+        }
+        if (msg.contains("INSTALL_FAILED_ALREADY_EXISTS")) {
+            return "Aplikasi sudah terpasang dengan tanda tangan berbeda.";
+        }
+        if (msg.contains("INSTALL_PARSE_FAILED_NO_CERTIFICATES")) {
+            return "APK tidak ditandatangani.";
+        }
+        if (msg.contains("INSTALL_PARSE_FAILED_NOT_APK")) {
+            return "File bukan APK yang valid.";
+        }
+        if (msg.contains("INSTALL_FAILED_INVALID_APK")) {
+            return "APK tidak valid / rusak.";
+        }
+        if (msg.contains("INSTALL_FAILED_NO_MATCHING_ABIS")
+                || msg.contains("INSTALL_FAILED_CPU_ABI_INCOMPATIBLE")) {
+            return "APK tidak cocok dengan CPU HP ini.";
+        }
+        if (msg.contains("INSTALL_FAILED_TEST_ONLY")) {
+            return "APK test-only, tidak bisa dipasang biasa.";
+        }
+        if (msg.contains("INSTALL_FAILED_CONFLICTING_PROVIDER")) {
+            return "Bentrok provider dengan aplikasi lain.";
+        }
+        if (msg.contains("INSTALL_FAILED_DEXOPT")) {
+            return "APK gagal dioptimasi (mungkin ABI tidak cocok).";
+        }
+        return msg;
+    }
+
+    /** Cari APK terverifikasi berdasarkan nama file (basename). */
+    private static VerifiedApk findVerifiedByBasename(List<VerifiedApk> list,
+            String file) {
+        String want = baseName(file);
+        for (VerifiedApk v : list) {
+            if (baseName(v.entryName).equalsIgnoreCase(want)) return v;
+        }
+        return null;
+    }
+
+    /** Coba baca satu APK dengan PackageManager (tanpa exception). */
+    private boolean pmCanParse(File apkFile) {
+        try {
+            return getPackageManager().getPackageArchiveInfo(
+                    apkFile.getAbsolutePath(), 0) != null;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Pilih APK utama (base) — pola VInstall
+     * (SplitInstaller.validateBaseApk). Alasan pilihan disimpan di
+     * baseSelectReason untuk diagnostik di layar.
+     */
+    private VerifiedApk selectBaseApk(List<VerifiedApk> list) {
+        String baseFile = findManifestBaseFile(manifestSplits);
+        VerifiedApk v = baseFile == null ? null
+                : findVerifiedByBasename(list, baseFile);
+        if (v != null) {
+            baseSelectReason = "manifest (id=base)";
+            return v;
+        }
+        v = findVerifiedByBasename(list, "base.apk");
+        if (v != null) {
+            baseSelectReason = "base.apk";
+            return v;
+        }
+        for (VerifiedApk cand : list) {
+            if (pmCanParse(cand.file)) {
+                baseSelectReason = "pertama yang bisa dibaca PackageManager";
+                return cand;
+            }
+        }
+        VerifiedApk largest = null;
+        for (VerifiedApk cand : list) {
+            if (largest == null || cand.copied > largest.copied) {
+                largest = cand;
+            }
+        }
+        baseSelectReason = "terbesar (fallback)";
+        return largest;
+    }
+
+    /**
+     * Urutkan APK untuk dipasang: utama dulu, lalu urutan manifest,
+     * lalu sisanya (pola VInstall — split diurutkan base dulu).
+     */
+    private List<VerifiedApk> orderedForInstall(List<VerifiedApk> list) {
+        List<String> names = new ArrayList<String>();
+        for (VerifiedApk v : list) names.add(baseName(v.entryName));
+        List<String> order = orderInstallNames(names,
+                manifestSplitOrder(manifestSplits), baseName(baseEntryName));
+        List<VerifiedApk> out = new ArrayList<VerifiedApk>();
+        for (String n : order) {
+            VerifiedApk v = findVerifiedByBasename(list, n);
+            if (v != null && !out.contains(v)) out.add(v);
+        }
+        for (VerifiedApk v : list) {
+            if (!out.contains(v)) out.add(v);
+        }
+        return out;
+    }
+
     /** Hasil salin terverifikasi: byte tersalin + CRC32 terhitung. */
     private static class CopyResult {
         final long copied;
@@ -693,7 +1029,7 @@ public class MainActivity extends Activity {
             ZipEntry e, ProgressListener listener) throws IOException {
         long sizeBefore = e.getSize();
         long crcBefore = e.getCrc();
-        byte[] buf = new byte[65536];
+        byte[] buf = new byte[BUFFER_SIZE];
         long total = 0;
         CRC32 crc = new CRC32();
         int n;
@@ -790,16 +1126,16 @@ public class MainActivity extends Activity {
     /** Satu baris diagnostik per APK terverifikasi: nama entri asli,
      * ukuran entri, tersalin, magic, CRC; APK terbesar ditandai.
      * Dipisah static supaya bisa diuji di VM. */
-    private static String verifiedApkLine(VerifiedApk v, boolean isLargest) {
+    private static String verifiedApkLine(VerifiedApk v, boolean isBase) {
         return verifiedApkLine(v.entryName, v.expectedSize, v.copied,
-                v.crcOk, v.magicOk, isLargest);
+                v.crcOk, v.magicOk, isBase);
     }
 
     private static String verifiedApkLine(String entryName, long expectedSize,
-            long copied, Boolean crcOk, boolean magicOk, boolean isLargest) {
+            long copied, Boolean crcOk, boolean magicOk, boolean isBase) {
         StringBuilder sb = new StringBuilder();
         sb.append("• ").append(baseName(entryName));
-        if (isLargest) sb.append(" [terbesar]");
+        if (isBase) sb.append(" [utama]");
         sb.append(" — ukuran ")
                 .append(expectedSize >= 0 ? fmtSize(expectedSize)
                         : "tidak diketahui");
@@ -811,7 +1147,7 @@ public class MainActivity extends Activity {
     }
 
     /** Blok verifikasi untuk layar info: SEMUA entri APK (bukan cuma
-     * yang terbesar), lokasi ekstraksi, path + hasil
+     * yang utama), lokasi ekstraksi, path + hasil
      * getPackageArchiveInfo — supaya satu screenshot menjawab masalah
      * jalur atau memang file-nya. */
     private String buildVerifySummary(List<VerifiedApk> list, VerifiedApk baseApk) {
@@ -820,6 +1156,8 @@ public class MainActivity extends Activity {
         for (VerifiedApk v : list) {
             sb.append(verifiedApkLine(v, v == baseApk)).append("\n");
         }
+        sb.append("• APK utama: ").append(baseName(baseApk.entryName))
+                .append(" (").append(baseSelectReason).append(")\n");
         sb.append("• Lokasi ekstraksi: ").append(apkExtractDirLabel).append("\n");
         sb.append("• ").append(getString(R.string.verify_pm, pmResultText))
                 .append("\n");
@@ -1041,13 +1379,20 @@ public class MainActivity extends Activity {
         PackageInstaller installer = getPackageManager().getPackageInstaller();
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
                 PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // Pola VInstall: tandai instalasi sebagai permintaan user.
+            params.setInstallReason(PackageManager.INSTALL_REASON_USER);
+        }
         int sessionId = installer.createSession(params);
         PackageInstaller.Session session = installer.openSession(sessionId);
+        // Urutan pasang: APK utama dulu, lalu split lain (pola VInstall).
+        List<VerifiedApk> installList = orderedForInstall(list);
+        boolean committed = false;
         try {
             long totalBytes = 0;
-            for (VerifiedApk v : list) totalBytes += v.file.length();
+            for (VerifiedApk v : installList) totalBytes += v.file.length();
             long writtenTotal = 0;
-            for (VerifiedApk v : list) {
+            for (VerifiedApk v : installList) {
                 String name = baseName(v.entryName);
                 long len = v.file.length();
                 postStatus(getString(R.string.install_writing,
@@ -1056,7 +1401,7 @@ public class MainActivity extends Activity {
                 try {
                     FileInputStream fis = new FileInputStream(v.file);
                     try {
-                        byte[] buf = new byte[65536];
+                        byte[] buf = new byte[BUFFER_SIZE];
                         long written = 0;
                         int n;
                         while ((n = fis.read(buf)) != -1) {
@@ -1065,6 +1410,9 @@ public class MainActivity extends Activity {
                             if (totalBytes > 0) {
                                 setProgressPct((int) ((writtenTotal + written)
                                         * 100 / totalBytes));
+                                session.setStagingProgress(
+                                        (float) (writtenTotal + written)
+                                                / totalBytes);
                             }
                         }
                         if (written != len) {
@@ -1087,7 +1435,18 @@ public class MainActivity extends Activity {
             PendingIntent pi = PendingIntent.getBroadcast(this, sessionId, intent,
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
             session.commit(pi.getIntentSender());
+            committed = true;
             postStatus(getString(R.string.waiting_confirm));
+        } catch (Exception e) {
+            // Pola VInstall: batalkan sesi yang gagal supaya tidak ada
+            // sesi yatim yang mengisi penyimpanan.
+            if (!committed) {
+                try {
+                    session.abandon();
+                } catch (Exception ignored) {
+                }
+            }
+            throw e;
         } finally {
             session.close();
         }
@@ -1127,7 +1486,8 @@ public class MainActivity extends Activity {
                 installing = false;
                 btnInstall.setEnabled(true);
                 showProgress(false);
-                String detail = msg.isEmpty() ? ("kode " + status) : msg;
+                String detail = msg.isEmpty() ? ("kode " + status)
+                        : friendlyInstallError(msg);
                 if (status == PackageInstaller.STATUS_FAILURE_ABORTED) {
                     setStatus(getString(R.string.install_cancelled));
                 } else {
@@ -1192,7 +1552,26 @@ public class MainActivity extends Activity {
             while (en.hasMoreElements()) {
                 ZipEntry e = en.nextElement();
                 if (!e.getName().toLowerCase().endsWith(".obb")) continue;
-                File dest = new File(obbDir, baseName(e.getName()));
+                // Tujuan OBB: pakai install_path dari manifest bila ada
+                // (pola VInstall) — mis. "Android/obb/<paket>/main...obb";
+                // kalau tidak ada, fallback ke Android/obb/<paket>/.
+                String installPath = null;
+                for (ExpansionEntry ex : manifestExpansions) {
+                    if (baseName(ex.file).equalsIgnoreCase(
+                            baseName(e.getName()))) {
+                        installPath = ex.installPath;
+                        break;
+                    }
+                }
+                File dest;
+                if (installPath != null && !installPath.isEmpty()) {
+                    dest = new File(Environment.getExternalStorageDirectory(),
+                            installPath);
+                    File parent = dest.getParentFile();
+                    if (parent != null) parent.mkdirs();
+                } else {
+                    dest = new File(obbDir, baseName(e.getName()));
+                }
                 InputStream is = zip.getInputStream(e);
                 try {
                     FileOutputStream fos = new FileOutputStream(dest);
@@ -1299,7 +1678,7 @@ public class MainActivity extends Activity {
     /** Salin stream; kembalikan jumlah byte. Listener boleh null. */
     private static long copyStream(InputStream in, OutputStream out,
             ProgressListener listener, long unused) throws IOException {
-        byte[] buf = new byte[65536];
+        byte[] buf = new byte[BUFFER_SIZE];
         long total = 0;
         int n;
         while ((n = in.read(buf)) != -1) {
