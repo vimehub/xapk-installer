@@ -27,6 +27,7 @@
     <string name="obb_failed">Gagal menyalin OBB: %1$s</string>
     <string name="obb_skipped">Tidak ada file OBB di XAPK ini.</string>
     <string name="err_not_xapk">File ini bukan XAPK (tidak ada file APK di dalamnya).</string>
+    <string name="err_minsdk">APK ini butuh Android API %1$d, HP ini API %2$d — tidak bisa dipasang.</string>
     <string name="err_open">Tidak bisa membuka file: %1$s</string>
     <string name="err_install">Gagal memulai pemasangan: %1$s</string>
     <string name="waiting_confirm">Menunggu konfirmasi pemasangan dari sistem…</string>
