@@ -76,7 +76,7 @@ public class MainActivity extends Activity {
     private static final Pattern OBB_NAME =
             Pattern.compile("(main|patch)\\.(\\d+)\\.([\\w.]+)\\.obb",
                     Pattern.CASE_INSENSITIVE);
-    // Buffer salin (pola VInstall, FileUtil.BUFFER_SIZE): 256 KB, bukan
+    // Buffer salin: 256 KB, bukan
     // 64 KB — file 3 GB jauh lebih cepat disalin dengan syscall lebih
     // sedikit.
     private static final int BUFFER_SIZE = 256 * 1024;
@@ -116,9 +116,9 @@ public class MainActivity extends Activity {
     // jalan di system_server dan tidak bisa membaca APK dari cache
     // internal privat — hasilnya dibedakan (null vs exception) supaya
     // screenshot menjawab masalah jalur atau memang file-nya.
-    // CATATAN v1.6: hipotesis jalur ini belum terbukti — VInstall
-    // memanggil getPackageArchiveInfo pada file di cacheDir internal
-    // dan jalan di HP user (lihat VINSTALL_STUDY.md). Penyebab v1.4
+    // CATATAN v1.6: hipotesis jalur ini belum terbukti — referensi
+    // open-source memanggil getPackageArchiveInfo pada file di cacheDir
+    // internal dan jalan di HP user. Penyebab v1.4
     // yang lebih mungkin: APK utama dipilih dari yang TERBESAR,
     // padahal entri terbesar (mis. patchassets.apk) belum tentu APK
     // utama yang bisa dibaca PackageManager. v1.6 memperbaiki
@@ -128,7 +128,7 @@ public class MainActivity extends Activity {
     private String pmPathText = "";
     private boolean pmUnreadable = false;
     private String apkExtractDirLabel = "";
-    // Manifest XAPK (pola VInstall, parser/XapkManifest.kt):
+    // Manifest XAPK:
     // split_apks [{file, id}] — id "base" = APK utama; expansions
     // [{file, install_path}]; icon = nama entri ikon. Kosong bila
     // manifest tidak punya ketiganya.
@@ -393,7 +393,7 @@ public class MainActivity extends Activity {
             zip.close();
         }
 
-        // Ikon dari manifest (pola VInstall, MetaDataReader.readFromXapk):
+        // Ikon dari manifest:
         // entri icon yang disebut manifest, kalau tidak ada cari
         // icon.png / icon.webp di mana saja di XAPK. Kalau tidak ketemu,
         // biarkan kosong — label tetap dari PackageManager.
@@ -445,7 +445,7 @@ public class MainActivity extends Activity {
         }
 
         // manifest.json APKPure: paket + versi paling bisa dipercaya.
-        // Pola VInstall (parser/XapkManifest.kt): manifest bisa diawali
+        // Manifest bisa diawali
         // BOM — buang dulu, kalau tidak JSONObject gagal dan seluruh
         // manifest (paket/versi/split) hilang diam-diam. Selain paket
         // + versi, baca juga split_apks (urutan + APK utama),
@@ -515,7 +515,7 @@ public class MainActivity extends Activity {
         if (verifiedApks.isEmpty()) {
             throw new IOException(getString(R.string.err_not_xapk));
         }
-        // Pilih APK utama (base) — pola VInstall
+        // Pilih APK utama (base)
         // (SplitInstaller.validateBaseApk). JANGAN pakai yang terbesar:
         // v1.4 gagal karena APK terbesar (mis. patchassets.apk) belum
         // tentu APK utama dan belum tentu bisa dibaca PackageManager,
@@ -557,7 +557,7 @@ public class MainActivity extends Activity {
                 pi.applicationInfo.publicSourceDir = baseApk.file.getAbsolutePath();
                 CharSequence label = pi.applicationInfo.loadLabel(getPackageManager());
                 if (label != null) appLabel = label.toString();
-                // Cek minSdk (pola VInstall, validateBaseApk): APK yang
+                // Cek minSdk: APK yang
                 // butuh Android lebih baru dari HP ini tidak akan bisa
                 // dipasang — beri tahu langsung, jangan sampai ke sesi.
                 int minSdk = pi.applicationInfo.minSdkVersion;
@@ -693,7 +693,7 @@ public class MainActivity extends Activity {
         }
         verifiedApks.clear();
         // Bersihkan juga file sisa dari run sebelumnya yang crash
-        // (pola VInstall: direktori ekstrak dihapus di awal) — supaya
+        // (direktori ekstrak dihapus di awal) — supaya
         // file basi tidak dikira hasil scan baru.
         File dir = getApkExtractDir();
         File[] stale = dir.listFiles();
@@ -839,9 +839,9 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    // ---------- pola VInstall (lihat VINSTALL_STUDY.md) ----------
+    // ---------- utilitas manifest ----------
 
-    /** Buang BOM di awal teks (VInstall: trimStart('\uFEFF')). */
+    /** Buang BOM di awal teks. */
     static String stripBom(String s) {
         if (s == null) return "";
         return s.startsWith("\uFEFF") ? s.substring(1) : s;
@@ -855,7 +855,7 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    /** Urutan split dari manifest, base dulu (VInstall: sortedBy base=0). */
+    /** Urutan split dari manifest, base dulu. */
     static List<String> manifestSplitOrder(List<SplitEntry> splits) {
         List<String> order = new ArrayList<String>();
         String base = findManifestBaseFile(splits);
@@ -890,7 +890,7 @@ public class MainActivity extends Activity {
 
     /**
      * Petakan kode error INSTALL_* dari sistem ke bahasa Indonesia
-     * (pola VInstall, SplitInstaller.parseInstallError — diterjemahkan
+     * (diterjemahkan
      * dan dipangkas ke kode yang umum dari PackageInstaller).
      */
     static String friendlyInstallError(String msg) {
@@ -953,8 +953,7 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Pilih APK utama (base) — pola VInstall
-     * (SplitInstaller.validateBaseApk). Alasan pilihan disimpan di
+     * Pilih APK utama (base). Alasan pilihan disimpan di
      * baseSelectReason untuk diagnostik di layar.
      */
     private VerifiedApk selectBaseApk(List<VerifiedApk> list) {
@@ -988,7 +987,7 @@ public class MainActivity extends Activity {
 
     /**
      * Urutkan APK untuk dipasang: utama dulu, lalu urutan manifest,
-     * lalu sisanya (pola VInstall — split diurutkan base dulu).
+     * lalu sisanya (split diurutkan base dulu).
      */
     private List<VerifiedApk> orderedForInstall(List<VerifiedApk> list) {
         List<String> names = new ArrayList<String>();
@@ -1380,12 +1379,12 @@ public class MainActivity extends Activity {
         PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
                 PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            // Pola VInstall: tandai instalasi sebagai permintaan user.
+            // Tandai instalasi sebagai permintaan user.
             params.setInstallReason(PackageManager.INSTALL_REASON_USER);
         }
         int sessionId = installer.createSession(params);
         PackageInstaller.Session session = installer.openSession(sessionId);
-        // Urutan pasang: APK utama dulu, lalu split lain (pola VInstall).
+        // Urutan pasang: APK utama dulu, lalu split lain.
         List<VerifiedApk> installList = orderedForInstall(list);
         boolean committed = false;
         try {
@@ -1438,7 +1437,7 @@ public class MainActivity extends Activity {
             committed = true;
             postStatus(getString(R.string.waiting_confirm));
         } catch (Exception e) {
-            // Pola VInstall: batalkan sesi yang gagal supaya tidak ada
+            // Batalkan sesi yang gagal supaya tidak ada
             // sesi yatim yang mengisi penyimpanan.
             if (!committed) {
                 try {
@@ -1553,7 +1552,7 @@ public class MainActivity extends Activity {
                 ZipEntry e = en.nextElement();
                 if (!e.getName().toLowerCase().endsWith(".obb")) continue;
                 // Tujuan OBB: pakai install_path dari manifest bila ada
-                // (pola VInstall) — mis. "Android/obb/<paket>/main...obb";
+                // — mis. "Android/obb/<paket>/main...obb";
                 // kalau tidak ada, fallback ke Android/obb/<paket>/.
                 String installPath = null;
                 for (ExpansionEntry ex : manifestExpansions) {
